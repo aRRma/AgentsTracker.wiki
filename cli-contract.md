@@ -182,7 +182,25 @@ Id новой сессии выдаёт **шлюз** (`NewSessionId` → `--sess
   `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`. События с
   `"model": "<synthetic>"` — ответы локальных команд с нулями в `usage`, их пропускаем. Окно —
   `modelUsage.<модель>.contextWindow` в итоге (1 000 000 у `sonnet-5`, 200 000 у `haiku-4-5`);
-  рядом `canonicalModel` — имя без даты сборки.
+  рядом `canonicalModel` — имя без даты сборки. Алиасы раскрываются в последнюю версию семейства,
+  и все получают 1 000 000 без суффикса `[1m]` (CLI 2.1.283): `sonnet` → `claude-sonnet-5`, `opus` →
+  `claude-opus-5-5`, `fable` → `claude-fable-5-1`. Поэтому кнопки меню — сами алиасы, и в `--model`
+  они уходят как есть: новая версия доходит до чата с обновлением CLI, без релиза шлюза. Версию на
+  экранах шлюз берёт из ответа (`state.json`, `ModelVersions`: алиас → `PrimaryModel` того же
+  семейства), а до первого ответа — из `ClaudeCapabilities.KnownVersions`. Версия без префикса
+  (`/model opus-5-5`, как в подписи) — не алиас:
+  `ClaudeCapabilities.CliModel` добавляет ей `claude-`. CLI 2.1.261 молча подменял `fable` на
+  `claude-opus-5`; `claude-opus-5-5` требует CLI 2.1.280+. Модель, вышедшую после CLI
+  (`claude-sonnet-5-5` на 2.1.283), CLI пропускает с предупреждением `unrecognized_model` в stderr
+  и окном 200 000; алиас на неё переводит `ANTHROPIC_DEFAULT_SONNET_MODEL` — см.
+  `claude-permissions.md`, «Хуки».
+- **Какая модель ответила.** В `modelUsage` основная ветка вперемешку с сабагентами и служебными
+  вызовами haiku, и сабагент на sonnet часто пишет больше выходных токенов, чем сама сессия. Поэтому
+  модель ответа — `message.model` последнего события `assistant` с `parent_tool_use_id: null`, а её
+  окно ищется в `modelUsage` по этому имени. Имена расходятся: при `--model claude-opus-5-5[1m]` в
+  событии `claude-opus-5-5`, а ключ — `claude-opus-5-5[1m]`; у haiku в ключе дата сборки
+  (`claude-haiku-4-5-20251001`). Сравниваются без суффикса `[…]`, префикса `claude-` и даты.
+  Проверено на CLI 2.1.283.
 - **`/context` в `-p`** работает с `--resume`: модель не вызывается (`num_turns: 0`, пустой
   `modelUsage`), ответ — markdown в `result`: заголовок с `Tokens: 46.6k / 200k (23%)`, таблица
   «Estimated usage by category», а дальше таблицы по каждому MCP-инструменту и скиллу — сотни строк.
