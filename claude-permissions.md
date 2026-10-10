@@ -50,14 +50,20 @@
 - сеть из оболочки: `curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`. Это канал утечки:
   прочитанное агент может отправить наружу. Ходить в интернет он может через свои инструменты
   (`WebFetch`), которые видны в карточке;
-- необратимое в git: `push --force`, `reset --hard`, `rebase`, удаление `.git`;
+- необратимое в git: `push --force`, `reset --hard`, `rebase`, удаление `.git` — шаблонами
+  `git*push*--force*`, `git*reset*--h*`, `git*rebase*`: они ловят любой порядок аргументов,
+  `git -C`, `--no-pager` и `git.exe`. `--h*`, а не `--hard*`: git принимает сокращение `--ha`;
+- удаление репозитория через плагин GitHub (`delete_repository`);
 - то, что запускает чужой код или меняет систему: `docker run`/`exec`, `sudo`, `dotnet nuget
   add source`, `dotnet nuget push`.
 
 **Спрашивать (`ask`):**
 
-- `git push`, `git checkout`/`restore`, `git clean`, `git branch -D`, `git stash drop` —
-  обратимо, но легко потерять работу;
+- git, после которого работа пропадает или уходит наружу: `git push` (тег `v*` — это релиз),
+  `git checkout`/`restore` (стирают правки), `git switch -f`/`--discard-changes`,
+  `git branch -D`, `git stash drop`/`clear`, `git clean`, `git worktree remove --force`;
+- запись в GitHub через плагин: `push_files`, `create_or_update_file`, `merge_pull_request` и
+  другие — они пишут от вашего имени мимо всех правил git;
 - правка `~/.claude/settings.json` и хуков: агент не должен сам расширять свои права;
 - удаление файлов из PowerShell (`Remove-Item`), остановка процессов и задач Планировщика.
 
@@ -65,11 +71,57 @@
 
 - чтение всего (`Read(**/*)`) — минус то, что в `deny`;
 - сборка и тесты: `dotnet build/test/format/restore`;
-- только чтение в git: `status`, `diff`, `log`, `show`, `blame`, `branch`;
+- git, который откатывается через `git reflog`: чтение, `add`, `commit`, `reset`, `merge`,
+  `cherry-pick`, `fetch`, `tag`, `switch`, `stash`, `worktree` — и всё это через `git -C`.
+  Опасные варианты тех же команд стоят в `ask`/`deny` и сильнее;
+- чтение через плагин GitHub: `get_*`, `list_*`, `search_*`;
 - диагностика: `tasklist`, `netstat`, `Get-Process`, `docker ps`/`logs`, `tail`, `head`.
 
 Ошибка в `allow` дешевле, чем в `deny`: лишний вопрос раздражает, лишнее разрешение
 пропускает действие молча.
+
+## Перенос на другой ПК
+
+Правила живут не в шлюзе, а в `~/.claude/settings.json` того пользователя Windows, от которого
+работает шлюз. `install` ставит задачу Планировщика от текущего пользователя — значит, файл
+нужен в его профиле: `%USERPROFILE%\.claude\settings.json`.
+
+1. Войдите под этим пользователем и запустите `claude` один раз — он создаст `~/.claude`.
+2. Файла `settings.json` нет или в нём ничего важного — скопируйте пример целиком. В архиве
+   релиза он лежит рядом с `install.txt`, в исходниках — в `docs\examples\`:
+
+   ```powershell
+   Copy-Item claude-settings.example.json $env:USERPROFILE\.claude\settings.json
+   ```
+
+   Файл уже есть (плагины, `env`, хуки) — не затирайте его, а перенесите из примера только три
+   массива `permissions.allow`, `ask`, `deny`. Совпавшие строки не мешают: списки объединяются.
+3. Прокси — по своей сети: `HTTPS_PROXY` в `env`, `NO_PROXY` обязательно с `127.0.0.1`
+   (раздел выше). В примере прокси нет.
+4. Токены в `env` не кладите: агент читает этот файл без вопроса.
+5. Привычки, которые держат агента на стороне «без вопроса», — в `~/.claude/CLAUDE.md`:
+
+   ```markdown
+   # Git
+
+   - Ветки — через `git switch`, не `git checkout`: `checkout` спрашивает всегда.
+   - Убрать файл из индекса — `git reset -- <файл>`, не `git restore --staged`.
+   - Удалить слитую ветку — `git branch -d`, не `-D`.
+   - git вызывать как `git` — не `git.exe`, не через `wsl`, `bash -c` или `pwsh -c`.
+   - Force push, `reset --hard` и `rebase` запрещены. Вместо rebase — `merge`.
+   ```
+
+6. Проверьте: в Claude Code на этой машине попросите выполнить
+   `git log -1 --grep="push x --force"`. Правильный ответ — отказ («denied»): сработал запрет.
+
+**Docker.** У контейнера свой профиль — том `claude-home` (`/home/app/.claude`). Запишите пример
+туда от пользователя контейнера, чтобы CLI мог потом сам менять файл (включать плагины):
+
+```bash
+docker compose exec -T gateway sh -c "cat > /home/app/.claude/settings.json" < docs/examples/claude-settings.example.json
+```
+
+Правила `PowerShell(...)` и `git.exe` в Linux не нужны, но и не мешают.
 
 ## Ловушки в синтаксисе
 
@@ -80,10 +132,27 @@
   но не `curl.exe` — на него отдельное правило.
 - `git push --force*` не ловит `git push -f` — два правила. Зато `*` работает в любом месте
   строки: `Bash(mongosh*drop*)`.
+- Правило сравнивает строку с начала: `git -C <папка> push --force` и
+  `git push origin master --force` не совпадают с `git push --force*`. Поэтому запреты git
+  написаны как `git*push*--force*`: ложное срабатывание (те же слова в тексте коммита) стоит
+  одной переформулировки. `ask` записан так же (`git*checkout*`, `git*stash*drop*`), кроме `push`
+  и `clean`: эти слова часты в тексте коммитов, а `git stash push` — обычная команда, поэтому у них
+  пара `git push*` + `git -C * push*`. У `allow` — всегда пара `git -C * …`: широкий `allow`
+  пропустил бы то, чего нет в `ask`.
+- Обёртки (`wsl git`, `bash -c "git …"`, `pwsh -c`) не совпадают ни с одним `allow` и уходят на
+  карточку или классификатор режима `auto`. Ловить их правилами не нужно.
+- `allow` для git называет подкоманду, а не общий ключ: `git --no-pager*` пропустил бы молча
+  `git --no-pager push` и `git --no-pager checkout -- файл` — `ask` на `git push*` с начала
+  строки их не узнаёт. По той же причине удаление ветки в `ask` записано как `git*branch*-D*`,
+  `-df`, `-fd`, `-d -f`, `--force`: у него много форм.
+- `allow` на широкий префикс пропускает и разрушительный вариант: `git switch*` пускает
+  `git switch -f`, `git branch*` — `git branch -D`. `ask` и `deny` сильнее `allow`, поэтому
+  опасные варианты перечислены в них отдельно.
 - Пробел перед `*` — часть шаблона: `Bash(tail *)` не пустит `tailwind`, `Bash(tail*)`
   пустит. `Bash(git status)` без звёздочки — только эта команда без аргументов.
 - Составные команды разбираются по частям: `deny` срабатывает, если совпала хотя бы одна
   часть `a && b`, `$(…)`, `a; b`. Для `allow` наоборот — каждая часть должна быть разрешена.
+  Проверено 11.10.2026 и в Bash, и в PowerShell: `git log -1; git stash drop` спросил про `drop`.
 - Пути: `//**/.env` — по всей файловой системе, `~/…` — от домашней папки, `**/.env` —
   только внутри текущего проекта. Одинарный `/…` — **не** корень диска, а корень источника
   настроек; не используйте.
