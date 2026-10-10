@@ -65,6 +65,12 @@
 запроса до своего канала подтверждений бэкенд должен сам (Claude кладёт его в заголовок своего у
 каждого запуска MCP-конфига).
 
+`IAgentBackend.InspectProject` перечисляет всё, что агент сам выполнит из папки проекта, — хуки,
+MCP-серверы, заранее разрешённые правила, файлы, которые их несут, — с отпечатком, который
+меняется вместе с любым из этих файлов; `null` — только когда ничего такого нет. Бэкенд, который
+возвращает `null`, хотя его CLI такие файлы читает, молча возвращает дыру, которую закрывает
+карточка «Доверять проекту?».
+
 `grep -rn Claude src/AgentsTracker.Gateway --include=*.cs` должен находить только `Program.cs` и
 комментарии. Настройки агента лежат в `Gateway:<Id>`, хост их не читает.
 
@@ -74,7 +80,9 @@
 `IChatChannelModule` регистрирует `IChatChannel` и всё своё, читает настройки из
 `Gateway:Channel:Settings` и объявляет в `SecretKeys`, что шифрует `protect-secrets`. Свои типы
 `ChatId`/`UserId` (`Key` — «канал:значение»), свои `ChannelLimits`, сбои транспорта — только
-`ChannelRequestException`. Строка в списке `channels` в `Program.cs` (выбор по
+`ChannelRequestException`; отказ в ключе бота обязан выйти как `ChannelFailure.Unauthorized`, иначе
+хост примет его за сбой сети и будет повторять `ConnectAsync` без конца вместо выхода. Строка в
+списке `channels` в `Program.cs` (выбор по
 `Gateway:Channel:Type`), ссылка в `Gateway.csproj` и строка `COPY` в `Dockerfile`.
 
 Ответы на сообщения: заполнять `IncomingMessage.Message` и `InReplyTo` (сообщение, на которое

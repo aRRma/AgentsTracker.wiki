@@ -9,7 +9,8 @@
 
 ```
 src/AgentsTracker.Agents.Abstractions/   контракты агента, без Telegram и без конкретного CLI:
-  IAgentBackend         Probe() (бинарник, версия), RunAsync(AgentRunRequest, IAgentRunObserver)
+  IAgentBackend         Probe() (бинарник, версия), RunAsync(AgentRunRequest, IAgentRunObserver),
+                        InspectProject — настройки агента в проекте (ProjectSettings: отпечаток и пункты)
   AgentRun.cs           запрос (промпт, папка, сессия, модель, усилие, режим, таймаут, папка вложений), наблюдатель, результат
   AgentCapabilities     какие модели/усилия/режимы агент поддерживает (усилие null — не поддерживает)
   IOperatorConsole      что агент просит у человека: ApproveAsync, AskAsync, SendFileAsync; PersistentRule — правило «всегда»
@@ -19,6 +20,8 @@ src/AgentsTracker.Agents.Claude/         Claude Code за этими контр�
   ClaudeBackend         процесс claude -p: аргументы, stream-json, «сессия не найдена», лимит
   ClaudeCapabilities    какие модели, усилия и режимы принимает CLI; Selectable — что предлагается из чата
   ClaudeLimits, ClaudeSkillCatalog, ClaudePluginRegistry, ClaudeCliLocator, ClaudeStreamEvent
+  ClaudeProjectSettings хуки, allow, MCP-серверы и скиллы из .claude/ и .mcp.json проекта, их отпечаток
+  ClaudeProcessJob      Windows Job Object на время жизни шлюза: каждый claude и его потомки умирают вместе со шлюзом
   Mcp/                  McpConfigFile — mcp-gateway-<pid>-<запуск>.json на запуск: токен и id запуска; ClaudePermissionTool — полезная нагрузка CLI ↔ IOperatorConsole;
                         ClaudeSendFileTool — файл от агента в чат, политика остаётся на стороне хоста
 src/AgentsTracker.Channels.Abstractions/ контракты канала, без конкретного мессенджера:
@@ -33,7 +36,7 @@ src/AgentsTracker.Channels.Abstractions/ контракты канала, без
                         IncomingAttachment/AttachmentKind, ButtonPress, ChatCommand
   IChatInbound          куда канал отдаёт входящее; реализует хост (ChatDispatcher)
   ChatHtml              канонический формат текста (b, i, s, code, pre, a, blockquote) и экранирование
-  ChannelRequestException  единственное исключение канала наружу: RateLimited (retry_after), MarkupRejected, CannotReach
+  ChannelRequestException  единственное исключение канала наружу: RateLimited (retry_after), MarkupRejected, CannotReach, Unauthorized
   IChatChannelModule    AddServices + MapEndpoints, SecretKeys; ChannelHost — общий прокси от хоста
 src/AgentsTracker.Channels.Telegram/     Telegram за этими контрактами:
   TelegramChannel       long polling, инлайн-кнопки, HTML; «message is not modified» и retry_after живут здесь
@@ -51,7 +54,8 @@ src/AgentsTracker.Gateway/
   Features/             вертикальные срезы, у каждого свой *Module:
     Approvals/          карточки подтверждения, ApprovalBroker, /rules
     Chat/               ChatWorker (две полосы — задачи и вопросы, запуск, сессии), RunStatusMessage, /new /stop,
-                        AttachmentInbox — картинки из чата: скачивание, проверки, папка inbox, чистка
+                        AttachmentInbox — картинки из чата: скачивание, проверки, папка inbox, чистка,
+                        ProjectTrustGate — карточка «Доверять проекту?» до запуска задачи
     Settings/           SettingsMenuCoordinator + Screens/*, /menu /status /sessions /agent /skills /project /usage;
                         PendingConfirmations — второе нажатие для необратимых кнопок («Контекст»)
     Question/           /ask и кнопки «Задать вопрос»: разовый запуск без сессии (QuestionLauncher)
@@ -92,6 +96,13 @@ src/AgentsTracker.Gateway/
 Кнопки: цепочка `IChatButtonHandler` (`Dispatch/`), каждый узнаёт своё по префиксу в `CanHandle`:
 `cfg:` — меню (`SettingsCallbackHandler`), всё остальное (шестнадцатеричный id запроса) —
 `ApprovalCallbackHandler` → `ApprovalBroker`.
+
+Перед запуском задачи `ChatWorker` спрашивает `ProjectTrustGate`: если в проекте лежат настройки
+агента (`IAgentBackend.InspectProject` не `null`) и их отпечатку ещё не доверились, карточка
+«Доверять проекту?» уходит через `ApprovalBroker` под своим коротким `RunScope` (поэтому `/stop` её
+снимает). «❌ Отклонить», молчание и `/stop` — это запуска нет. После карточки проект читается
+заново: если `/project` сменился, пока она ждала, проверяется и новый. Почему — `cli-contract.md`,
+«Настройки проекта и диалог доверия».
 
 ### Две полосы: задача и вопрос параллельно
 
@@ -238,6 +249,13 @@ README — руководство пользователя: меняя защи�
 (атомарно), `mcp-gateway-<pid>-<запуск>.json`, пока идёт запуск, `appsettings.Local.json` с секретами,
 `audit\audit-ГГГГ-ММ.jsonl`.
 
+`SessionStore.Save` пишет `state.json.tmp` с `Flush(true)` и подменяет файл через `File.Replace`,
+оставляя прежнюю версию в `state.json.bak`: без сброса NTFS после отключения питания сохраняет
+переименование, но не данные, и файл оказывается пустым. Файл, который не читается, откладывается
+как `state.json.corrupt-<время>` (следующая запись его не затирает), состояние берётся из `.bak`,
+а `SessionStore.LoadProblem` попадает в «Шлюз запущен» — так сессии, доверие и правила не теряются
+молча.
+
 Конфиг собирается слоями: `appsettings.json` → `appsettings.Local.json` рядом с exe (IDE) → он же в
 папке данных (production) → переменные окружения. `dpapi:…` расшифровывается при загрузке
 (`ProtectedJsonConfigurationProvider`); `protect-secrets` шифрует `Gateway:Proxy` и ключи
@@ -257,10 +275,15 @@ README — руководство пользователя: меняя защи�
 что»; адреса хранятся строками `UserKey`/`ChatKey` («канал:значение»), а не числами: id из разных
 каналов сталкиваются. Есть и `NowByKeys` — для записи по готовым ключам из `state.json`. Секретов и
 полных текстов нет (≤200 символов; текст пользователя — выжимка `Text.Preview` в 80 символов: туда
-мог быть вставлен токен).
+мог быть вставлен токен). `NowByKeys` маскирует секреты в каждой записи через `Text.ClipRedacted`:
+подтверждение пишет саму команду, а в команде так же легко оказывается токен бота из переменной
+окружения или заголовка curl — журнал монитор отдаёт без пароля. `Text.Redact` узнаёт токены по
+форме (Telegram, `sk-`, GitHub, AWS, Slack, JWT), `Authorization`/`Bearer`, пароль в адресе и
+значения ключей вроде `token=`/`--password`; `Text.Preview` тоже маскирует, поэтому лог, монитор и
+статус запуска получают то же самое.
 
 Виды перечислены в `AuditKinds`: `access.rejected`, `message`, `run.start`/`run.end`, `approval`,
-`question`, `file.send`, `file.receive`, `settings`, `rules`, `session.reset`, `limit.refused`, `gateway`. Экраны
+`question`, `file.send`, `file.receive`, `settings`, `rules`, `trust`, `session.reset`, `limit.refused`, `gateway`. Экраны
 меню пишут через `SettingsAudit.Changed`.
 
 Это не замена `ILogger`: в аудит идёт то, за что отвечает человек, в лог — то, что нужно для
@@ -321,5 +344,11 @@ README — руководство пользователя: меняя защи�
   повторов. Клиент Telegram (`TelegramClientFactory`) — синглтон, DNS обновляет
   `PooledConnectionLifetime`; повтор только на `HttpRequestException`: методы Bot API — POST без
   идемпотентности (повтор после 5xx — дубль в чате), а 429 выжидает вызывающий по `retry_after`.
-  `BaseAddress` не задавать. `RemoveAllLoggers()`: токен — часть пути.
+  `BaseAddress` не задавать. `RemoveAllLoggers()`: токен — часть пути. У опроса своя пауза сверху
+  (`TelegramChannel.PollingBackoff`, 1 с с удвоением до минуты или `retry_after` канала):
+  Telegram.Bot повторяет `getUpdates` сразу после ошибки, а *ответ* с ошибкой (409 от второго
+  экземпляра с тем же токеном, 5xx, 401) — не сетевой сбой, и обработчик устойчивости его не
+  тормозит: без паузы это десятки запросов в секунду и стек в логе на каждый. При старте
+  `ChatGatewayService` повторяет сетевой сбой без предела (10 с с удвоением до 5 мин) и сдаётся
+  только на `ChannelFailure.Unauthorized`.
 - Аргументы CLI идут через `ProcessStartInfo.ArgumentList`, строку не склеивать.
